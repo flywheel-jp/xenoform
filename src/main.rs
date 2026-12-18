@@ -1,12 +1,14 @@
 // note
 // - We process the given source file in 2-pass:
-//     1. Collect macro definitions in the source file and also in included files.
+//     1. Collect macro and resource_transform definitions in the source file and also in included files.
 //     2. Convert the content of the source file.
 //   This way we know beforehand what we need to replace when we visit HCL2 expressions.
 // - Throughout this program we halt execution with nonzero exit code when something goes
 //   wrong (using `eprintln_exit!`), instead of the usual `Result`-based error handling.
 //   This is due to the API of hcl-edit where `visit_*_mut` trait methods are required to
 //   return `()`.
+
+mod resource_transform;
 
 use clap::Parser;
 use hcl_edit::expr::{
@@ -28,6 +30,7 @@ use std::path::{Path, PathBuf};
 //
 // utils
 //
+#[macro_export]
 macro_rules! eprintln_exit {
     ($($arg:tt)*) => {{
         eprintln!($($arg)*);
@@ -195,19 +198,25 @@ impl MacroDefinition {
 }
 
 //
-// recognize macros in input file and also in included files
+// recognize macros and resource transforms in input files and included files
 //
 const MACRO_LIB_CONTENT: &str = include_str!("macro_lib.in.tf");
 
 const SPECIAL_MACRO_NAMES: &[&str] = &["pipeline", "bind"];
 
-fn extract_macro_blocks_impl(
+fn extract_definition_blocks_impl(
     filepath: &Path,
     body: &mut Body,
     macros: &mut MacrosMap,
+    resource_transforms: &mut Vec<resource_transform::ResourceTransform>,
+    transform_names: &mut HashSet<String>,
     all_includes: &mut HashSet<PathBuf>,
 ) {
     let macro_blocks = body.remove_blocks("macro");
+    let definitions = body
+        .blocks()
+        .filter(|block| matches!(block.ident.as_str(), "macro_include" | "resource_transform"))
+        .collect::<Vec<_>>();
     for m in macro_blocks {
         let Some(macro_name) = m.labels.first().map(|l| l.as_str()) else {
             eprintln_exit!("'macro' block without name label is invalid.");
@@ -233,10 +242,13 @@ fn extract_macro_blocks_impl(
             filepath
         );
     };
-    let macro_include_blocks = body.remove_blocks("macro_include");
     let mut direct_includes = HashSet::new();
-    for mi in macro_include_blocks {
-        let attrs = mi.body.attributes().collect::<Vec<_>>();
+    for definition in definitions {
+        if definition.ident.as_str() == "resource_transform" {
+            resource_transform::collect(definition, resource_transforms, transform_names);
+            continue;
+        }
+        let attrs = definition.body.attributes().collect::<Vec<_>>();
         let source = match attrs[..] {
             [s] if s.key.as_str() == "source" => s,
             _ => eprintln_exit!(
@@ -266,36 +278,58 @@ fn extract_macro_blocks_impl(
         if !all_includes.contains(&include_path) {
             all_includes.insert(include_path.clone());
             let mut body = parse_file(&include_path, &error_msg_suffix);
-            extract_macro_blocks_impl(&include_path, &mut body, macros, all_includes);
+            extract_definition_blocks_impl(
+                &include_path,
+                &mut body,
+                macros,
+                resource_transforms,
+                transform_names,
+                all_includes,
+            );
         }
     }
+    body.remove_blocks("macro_include");
+    body.remove_blocks("resource_transform");
 }
 
-fn extract_macro_blocks(
+fn extract_definition_blocks(
     macro_prelude_files: &[String],
     target_file: &str,
     body: &mut Body,
-) -> MacrosMap {
+) -> (MacrosMap, Vec<resource_transform::ResourceTransform>) {
     let mut macros = HashMap::new();
+    let mut resource_transforms = Vec::new();
+    let mut transform_names = HashSet::new();
     let mut all_includes = HashSet::new();
     let mut lib_body = MACRO_LIB_CONTENT.parse().unwrap();
-    extract_macro_blocks_impl(
+    extract_definition_blocks_impl(
         Path::new("xenoform_macro_lib.in.tf"),
         &mut lib_body,
         &mut macros,
+        &mut resource_transforms,
+        &mut transform_names,
         &mut all_includes,
     );
     for prelude_file in macro_prelude_files {
         let mut prelude_body = parse_file(prelude_file, " (given as a macro prelude)");
-        extract_macro_blocks_impl(
+        extract_definition_blocks_impl(
             Path::new(prelude_file),
             &mut prelude_body,
             &mut macros,
+            &mut resource_transforms,
+            &mut transform_names,
             &mut all_includes,
         );
     }
-    extract_macro_blocks_impl(Path::new(target_file), body, &mut macros, &mut all_includes);
-    macros
+    extract_definition_blocks_impl(
+        Path::new(target_file),
+        body,
+        &mut macros,
+        &mut resource_transforms,
+        &mut transform_names,
+        &mut all_includes,
+    );
+    (macros, resource_transforms)
 }
 
 //
@@ -652,7 +686,9 @@ fn main() {
         );
     };
     let mut body = parse_file(&target_file, "");
-    let macros = extract_macro_blocks(&cli.macro_prelude, &target_file, &mut body);
+    let (macros, resource_transforms) =
+        extract_definition_blocks(&cli.macro_prelude, &target_file, &mut body);
+    resource_transform::convert_resources(&resource_transforms, &mut body);
     let mut converter = Converter::new(&target_file, macros);
     converter.visit_body_mut(&mut body);
     print_body(&cli.out, &body);

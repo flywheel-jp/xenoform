@@ -69,6 +69,9 @@ success "$(dirname "$0")/success/macro/macro_within_traversal.in.tf"
 success "$(dirname "$0")/success/macro/object_key_rewrites.in.tf"
 success "$(dirname "$0")/success/macro/same_name_different_arity.in.tf"
 success "$(dirname "$0")/success/keep_nested_flocals_and_assert_blocks.in.tf"
+success "$(dirname "$0")/resource_transform.in.tf"
+success --macro-prelude "$(dirname "$0")/resource_transform_prelude_lib.in.tf" "$(dirname "$0")/resource_transform_prelude.in.tf"
+success "$(dirname "$0")/resource_transform_include.in.tf"
 
 function error() {
   local expected_exit_code="$1"
@@ -119,6 +122,13 @@ error 1 '^Failed to read .* \(given as a macro prelude\)\.$' '--macro-prelude' "
 error 1 '^Failed to parse .* as HCL2 \(given as a macro prelude\)\.$' '--macro-prelude' "$(dirname "$0")/error/non_hcl2.in.tf" "$(dirname "$0")/success/all_features.in.tf"
 error 1 "^Exactly 1 label is expected for 'assert' block\.$" "$(dirname "$0")/error/assert_too_many_labels.in.tf"
 error 1 "^Attribute 'condition' must be given to 'assert' block\.$" "$(dirname "$0")/error/assert_missing_condition_attribute.in.tf"
+error 1 "^Duplicate resource_transform name 'duplicate'\.$" "$(dirname "$0")/error/resource_transform_duplicate_name.in.tf"
+error 1 "^Cannot merge non-singleton block 'rule' in resource_transform 'repeated'\.$" "$(dirname "$0")/error/resource_transform_repeated_block.in.tf"
+error 1 "^Labeled blocks cannot be merged by resource_transform 'labeled'\.$" "$(dirname "$0")/error/resource_transform_labeled_block.in.tf"
+error 1 "^Unknown resource_transform 'unknown' in ignore comment on resource 'example_resource.example'\.$" "$(dirname "$0")/error/resource_transform_unknown_ignore.in.tf"
+error 1 "^resource_transform 'empty' must specify at least one delete path or a non-empty merge block\.$" "$(dirname "$0")/error/resource_transform_empty.in.tf"
+error 1 "^resource_transform 'empty_delete_paths' must specify at least one delete path or a non-empty merge block\.$" "$(dirname "$0")/error/resource_transform_empty_delete_paths.in.tf"
+error 1 "^resource_transform 'empty_merge' must specify at least one delete path or a non-empty merge block\.$" "$(dirname "$0")/error/resource_transform_empty_merge.in.tf"
 
 function macro_lib_unittest() {
   local dir
