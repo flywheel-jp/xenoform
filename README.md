@@ -151,6 +151,84 @@ See also `tests/success/all_features.in.tf` for a usage example.
 - Note: `bind` macro is a special macro implemented in the preprocessor, i.e., it's not a
   macro defined using `macro` block. It takes a variable number of arguments (at least 1).
 
+### Resource transforms
+
+- Motivation
+  - Applying the same change to every resource of a given type can require repetitive
+    boilerplate. A `resource_transform` declaratively patches matching resources while
+    keeping the original resource definitions unchanged.
+  - Compared with wrapping resources in a Terraform module, resource transforms:
+    - keep existing resource blocks unchanged and require no module variables, outputs,
+      or other forwarding boilerplate;
+    - can apply to every matching resource block without omission when loaded before
+      the target source, for example as a prelude;
+    - can extend behavior across multiple resource types.
+- Example:
+
+  ```tf
+  resource_transform "add_terraform_label_to_k8s_objects" {
+    resource_type_pattern          = "kubernetes_*"
+    exclude_resource_type_patterns = ["kubernetes_manifest"]
+
+    delete_paths = [
+      "legacy_argument",
+      "metadata.legacy_annotation",
+    ]
+
+    merge {
+      metadata {
+        annotations = merge(coalesce(metadata.annotations, {}), {
+          terraform = "path/to/terraform/module"
+        })
+      }
+    }
+  }
+
+  # xenoform: ignore resource_transform "add_terraform_label_to_k8s_objects"
+  resource "kubernetes_namespace_v1" "legacy" {
+    # This resource is excluded from the named transform.
+  }
+  ```
+
+- The first block label is a required name that uniquely identifies the transform.
+  `resource_type_pattern` selects resource types, with `*` matching any sequence of
+  characters. The optional `exclude_resource_type_patterns` takes precedence over this
+  inclusive pattern and matches resource types.
+- `delete_paths` must contain at least one path, or `merge` must be present and nonempty.
+- A comment of the form `# xenoform: ignore resource_transform "name"` attached to a
+  resource excludes that resource from the named transform. Repeat the comment to ignore
+  multiple transforms. Referring to an unknown transform name is an error. Ignore
+  comments are preserved in the generated code.
+- `delete_paths` is an optional list of dot-separated paths to arguments or singleton
+  blocks to delete. Deleting a nonexistent path is a no-op. The paths are deleted before
+  applying the merge patch.
+- Attributes and singleton nested blocks in `merge` are patches that are merged into
+  each matching `resource` block. Arguments and blocks not mentioned by `delete_paths`
+  or `merge` are preserved. When the same argument is set by multiple transforms, the
+  later transform wins.
+- In merge expressions, a bare name refers to the input resource's argument or block,
+  not to the value being created. For example, the right-hand side `metadata.annotations`
+  above refers to the original annotations. References with an existing namespace, such
+  as `var.foo`, `local.foo`, and `each.value`, keep their usual meanings. A reference to
+  an argument or block absent from the input evaluates to `null`. Use `coalesce()` to
+  fall back to another value, as in the example above, which uses `{}` when the
+  annotations are absent, including when the `metadata` block itself is absent.
+- Transforms operate on source expressions, not evaluated Terraform values. All matching
+  transforms are applied sequentially in definition order, and each transform receives
+  the previous transform's output.
+- `resource_transform` blocks are removed from the generated code. Each transformed
+  resource contains comments immediately after its opening brace, naming the transforms
+  applied to it in application order.
+- Limitations:
+  - Merge patches and nested deletion paths support only literal singleton blocks.
+    Repeated, labeled, and `dynamic` blocks cannot be patched or traversed, although
+    unmentioned blocks are preserved.
+  - Ignore comments cannot select individual instances produced by `count` or `for_each`;
+    ignoring a transform for their resource block ignores it for all their instances.
+  - A nested block patch does not transform arguments written in object expression form
+    into blocks. Patch such arguments at the top level instead, subject to the provider's
+    accepted syntax.
+
 ### Assertion
 
 - Motivation
